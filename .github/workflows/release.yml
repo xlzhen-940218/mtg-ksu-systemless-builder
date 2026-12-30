@@ -1,0 +1,92 @@
+name: build-and-release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to create or update (empty = build-<run number>)'
+        required: false
+        default: ''
+      publish:
+        description: 'Publish a GitHub release'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  GAPPS_URL: 'https://github.com/MindTheGapps/17.0.0-arm64/releases/download/MindTheGapps-17.0.0-arm64-20261127_104311/MindTheGapps-17.0.0-arm64-20261127_104311.zip'
+  GAPPS_SHA256: '3e4cbb79d9b5caf74ebbbfaacf2097a59c48ad9432eaeff4c879842fda3bbd75'
+  MODULE_NAME: 'MindTheGapps-17.0.0-arm64-ksu-systemless.zip'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download MindTheGapps and verify
+        run: |
+          curl -fL --retry 3 --retry-delay 5 -o gapps.zip "$GAPPS_URL"
+          echo "$GAPPS_SHA256  gapps.zip" | sha256sum -c -
+
+      # GMS core ships as an APEX with a compressed EROFS payload; loop-mount it
+      # on the runner so no rooted Android device is needed in CI.
+      - name: Extract GMS from APEX
+        run: sudo bash scripts/extract_apex_on_host.sh gapps.zip gms
+
+      - name: Build module
+        run: python build.py --src gapps.zip --gms-dir gms --no-verify --out "dist/$MODULE_NAME"
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum "$MODULE_NAME" > SHA256SUMS
+          cat SHA256SUMS
+
+      # The module is ~770 MB; keep this step non fatal so the release still
+      # gets published if artifact storage rejects it.
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: mtg-ksu-systemless
+          path: dist/
+          if-no-files-found: error
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            tag="${{ github.ref_name }}"
+          else
+            tag="${{ inputs.tag }}"
+          fi
+          if [ -z "$tag" ]; then
+            tag="build-${{ github.run_number }}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        if: ${{ github.event_name == 'push' || inputs.publish }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ steps.meta.outputs.tag }}"
+          cd dist
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$MODULE_NAME" SHA256SUMS --clobber
+          else
+            gh release create "$tag" "$MODULE_NAME" SHA256SUMS \
+              --title "$tag" --generate-notes
+          fi
+          gh release view "$tag" --json url --jq .url

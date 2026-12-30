@@ -1,0 +1,6 @@
+id=mtg_gapps
+name=MindTheGapps 17.0.0 (systemless)
+version=v17.0.0
+versionCode=17000
+author=MindTheGapps (repacked for oxygen)
+description=Systemless GApps for LineageOS 24 / Android 17 arm64. Mounts overlayfs over /product and /system_ext from post-fs-data, because KernelSU-Next legacy on this device does not perform magic mount. GMS APEX is flattened into /product/priv-app/PrebuiltGmsCore.
